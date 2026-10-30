@@ -205,6 +205,34 @@ never depends on github.com being reachable. That is ~85 MB in the repository;
 it buys a clone that builds without reaching any release page, which is the
 failure mode this project kept hitting.
 
+## Secure Boot
+
+**Not supported. Disable Secure Boot in the firmware before installing.** This
+is a statement about the artefacts, not a matter of configuration:
+
+- the medium's EFI loader (`/EFI/BOOT/BOOTX64.EFI` on the ISO's El Torito image)
+  carries **no signature** — firmware with Secure Boot on refuses to run it;
+- the ESP binary the installer writes is produced locally by `grub-install` and
+  is unsigned too;
+- the kernel (`bzImage`) is unsigned, and Guix has no `shim` package, so there is
+  no Microsoft-signed intermediate to chain to.
+
+Check any artefact yourself with `sbverify --list <file>` from `sbsigntools`;
+"No signature table present" is the expected output today.
+
+### If you need a verified boot chain
+
+The path is **your own keys**, not a vendor's: enrol a PK/KEK/db of your own
+(`efitools`), then sign the bootloader and the kernel (`sbsigntools`), and re-sign
+after every system rebuild — `grub-install` and the kernel are regenerated, so a
+signature from last month proves nothing about this month's binary.
+
+This repository describes that procedure and nothing more: **it ships no keys,
+no certificates and no signing service**, because a signing key is site material,
+not template material. Where the keys live, how they are protected, and what
+signs what is documented in the site layer that consumes this repository, not
+here.
+
 ## Bringing the machine down
 
 Guix System has no `poweroff`: shepherd ships `halt`, `reboot` and `shutdown` in
