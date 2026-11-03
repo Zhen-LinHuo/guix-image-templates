@@ -246,6 +246,36 @@ sudo reboot      # restart
 rather than `poweroff`, which simply does not exist on this system (and whose
 absence looks like a missing package when it is only a different name.
 
+## Accounts, storage and shares
+
+One identity source: local accounts.  Samba derives its password database from
+them, SSH and the panel authenticate against them, and a future web application
+must do the same rather than grow a second user table.
+
+- Group `family` (gid 3000) carries write access to shared storage; `guests`
+  (gid 3001) is there for read-only access where a site offers it.
+- `admin` is in `wheel` and `family`, and its home is `/srv/data/home/admin`.
+  Additional accounts are passed as `#:extra-users`, each carrying
+  `(home-directory "/srv/data/home/<name>")` — `[homes]` serves exactly what
+  `/etc/passwd` says, so an account pointed at `/home` would silently escape the
+  data tree.
+- `/srv/data` is the single storage tree: `home/` (one directory per account,
+  `owner:family`, 2750), `shares/family` (2770 — group-writable with setgid, so
+  new files stay in the group) and `shares/public` (2755, read-only to guests).
+  An activation service creates it on every boot, idempotently: nothing has to be
+  restored from an image, and adding a disk later does not disturb it.
+- Shares are data, not prose: `%nas-shares` renders `smb.conf`.  Adding a share
+  means adding an entry, not editing a second file that must agree.
+- Samba passwords cannot be declarative — a plaintext password must never reach
+  a store path — so `scripts/provision-samba-users.sh` reads `user:password`
+  lines from stdin and writes them with `smbpasswd -s -a`.  Idempotent.
+- NFS stays off until a site names its clients: pass `#:nfs-exports` with
+  `("path" "client(options)")` entries and the service is added.  With an empty
+  list no NFS daemon starts and no port opens.
+
+The array, when it arrives, is one more `file-system` entry: the tree above stays
+where it is and the shares keep working.
+
 ## Provisioning at install time, not at build time
 
 Nothing that identifies a tenant is baked into the image:

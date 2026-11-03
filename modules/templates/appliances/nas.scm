@@ -20,12 +20,15 @@
   #:use-module (gnu services)
   #:use-module (gnu services networking)
   #:use-module (gnu services ssh)
+  #:use-module (gnu services samba)
+  #:use-module (gnu services nfs)
   #:use-module (gnu bootloader)
   #:use-module (gnu bootloader grub)
   #:use-module (gnu system file-systems)
   #:use-module (nongnu packages linux)
   #:use-module (guix gexp)
   #:use-module (gnu services base)
+  #:use-module (gnu packages base)      ; coreutils: chown by name at activation
   #:use-module (templates services substitutes)
   #:use-module (templates services egress)
   #:use-module (templates services sdwan)
@@ -36,6 +39,7 @@
             nas-target-os
             %root-fs
             %nas-packages
+            %nas-data-root
             %nas-base-file-systems))
 
 (define %nas-packages
@@ -61,6 +65,120 @@
 ;; differs: /dev/vda1 on a VM, a label on an installed disk).
 (define %nas-base-file-systems %base-file-systems)
 
+;; Where user data lives.  T1 keeps it a directory on the root filesystem: the
+;; array is attached later by declaring a file-system here, and nothing else in
+;; the appliance has to change when it is.  Applications get subtrees, never
+;; copies, so SMB, NFS and any future web front end see the same bytes.
+(define %nas-data-root "/srv/data")
+
+(define %nas-user-group-id 3000)     ; family
+(define %nas-guest-group-id 3001)    ; guests: read-only access where offered
+
+;; Shares are declared once, as data, and rendered into smb.conf.  Adding a
+;; share means adding a line here, not editing three files.
+(define %nas-shares
+  (list (list "family"                    ; name
+              (string-append %nas-data-root "/shares/family")
+              "0660" "2770" "yes"         ; file mask, dir mask, writable
+              "@family"                   ; valid users (group)
+              "Family share")
+        (list "public"
+              (string-append %nas-data-root "/shares/public")
+              "0644" "2755" "no"
+              ""
+              "Read-only drop box")))
+
+(define (nas-smb-share->string share)
+  (let ((name (list-ref share 0))
+        (path (list-ref share 1))
+        (fmask (list-ref share 2))
+        (dmask (list-ref share 3))
+        (writable (list-ref share 4))
+        (users (list-ref share 5))
+        (comment (list-ref share 6)))
+    (string-append
+     "[" name "]\n"
+     "   comment = " comment "\n"
+     "   path = " path "\n"
+     "   browseable = yes\n"
+     "   read only = " (if (string=? writable "yes") "no" "yes") "\n"
+     (if (string-null? users)
+         "   guest ok = yes\n"
+         (string-append "   valid users = " users "\n"))
+     "   create mask = " fmask "\n"
+     "   directory mask = " dmask "\n"
+     "\n")))
+
+(define %nas-smb-conf
+  (plain-file
+   "smb.conf"
+   (string-append
+    "[global]\n"
+    ;; Standalone server, local Unix accounts as the account source: the same
+    ;; accounts that log in over SSH and own files in " %nas-data-root ".
+    "   server role = standalone server\n"
+    "   security = user\n"
+    "   map to guest = bad user\n"
+    "   workgroup = WORKGROUP\n"
+    "   server string = NAS\n"
+    "   dns proxy = no\n"
+    "   unix extensions = no\n"
+    "   # Provisioned accounts come from `smbpasswd -a'; the OS account list is\n"
+    "   # the single source of identity, samba passwords are derived per user.\n"
+    "\n"
+    "[homes]\n"
+    "   comment = Home directory\n"
+    "   browseable = no\n"
+    "   writable = yes\n"
+    "   create mask = 0640\n"
+    "   directory mask = 2750\n"
+    "\n"
+    (apply string-append (map nas-smb-share->string %nas-shares)))))
+
+;; The data tree itself: created at activation, every boot, idempotently.
+;; USERS is the list of account names whose homes live under the data root —
+;; `[homes]` serves whatever /etc/passwd says, so the accounts must point here
+;; and the directories must exist before the first login.
+(define (nas-data-tree-service users)
+  (simple-service
+   'nas-data-tree activation-service-type
+   (with-imported-modules '((guix build utils))
+     #~(begin
+         (use-modules (guix build utils))
+         (define (dir path mode owner group)
+           (mkdir-p path)
+           (chmod path mode)
+           ;; numeric ids: activation runs before name services are trusted
+           (chown path owner group))
+         ;; group-writable, so a family member can drop a file another member
+         ;; can pick up without an admin in the loop
+         (dir #$(string-append %nas-data-root "/home") #o2751 0 #$%nas-user-group-id)
+         (for-each (lambda (share)
+                     ;; each entry is (name path writable) — index 2, not the
+                     ;; index the full share record uses; getting this wrong
+                     ;; aborts activation *after* /home and leaves the shares
+                     ;; missing while smbd happily starts on an empty export
+                     (let ((name (car share))
+                           (path (cadr share))
+                           (mode (if (string=? (caddr share) "yes") #o2770 #o2755)))
+                       (dir path mode 0 (if (string=? name "family")
+                                            #$%nas-user-group-id
+                                            0))))
+                   '#$(map (lambda (s) (list (list-ref s 0) (list-ref s 1) (list-ref s 4)))
+                           %nas-shares))
+         ;; One directory per account, owned by that account and its family
+         ;; group: [homes] serves exactly these paths.  chown by *name* rather
+         ;; than by uid — activation runs while /etc/passwd is being built, and
+         ;; the name lookup is what libc already understands.
+         (for-each (lambda (user)
+                     (let ((path (string-append #$%nas-data-root "/home/" user)))
+                       (mkdir-p path)
+                       (system* #$(file-append coreutils "/bin/chown")
+                                (string-append user ":family") path)
+                       (system* #$(file-append coreutils "/bin/chmod") "2750" path)))
+                   '#$users)
+         #t))))
+
 (define (root-device* device)
   "ROOT-DEVICE as a device specification the initrd can wait for.
 
@@ -82,6 +200,8 @@ Device paths such as /dev/sda2 are passed through unchanged."
                                (bootloader grub-efi-bootloader)
                                (boot-targets '("/boot/efi"))
                                (extra-file-systems '())
+                               (extra-users '())
+                               (nfs-exports '())
                                (extra-services '())
                                (substitute-urls %appliance-substitute-urls)
                                (kernel-arguments '("quiet")))
@@ -126,15 +246,24 @@ github.com release assets."
                           extra-file-systems
                           %nas-base-file-systems))
 
-    (users (cons (user-account
-                   (name "admin")
-                   (group "users")
-                   (supplementary-groups '("wheel"))
-                   ;; Hash only (crypt-6), replaced during provisioning.  A
-                   ;; plaintext default would land in a world-readable store
-                   ;; path; provisioning must change it before exposure.
-                   (password "$6$CHANGEMEsalthex$REPLACE-with-openssl-passwd-6-output"))
-                 %base-user-accounts))
+    (users (append (list (user-account
+                           (name "admin")
+                           (group "users")
+                           (supplementary-groups '("wheel" "family"))
+                           (home-directory (string-append %nas-data-root "/home/admin"))
+                           ;; Hash only (crypt-6), replaced during provisioning.  A
+                           ;; plaintext default would land in a world-readable store
+                           ;; path; provisioning must change it before exposure.
+                           (password "$6$CHANGEMEsalthex$REPLACE-with-openssl-passwd-6-output")))
+                   extra-users
+                   %base-user-accounts))
+
+    ;; Local accounts are the single account source: Samba derives its password
+    ;; database from them, Radicale authenticates against PAM, SSH and the panel
+    ;; use them directly.  Groups carry the sharing policy.
+    (groups (cons* (user-group (name "family") (id %nas-user-group-id))
+                   (user-group (name "guests") (id %nas-guest-group-id))
+                   %base-groups))
 
     (packages %nas-packages)
 
@@ -144,8 +273,19 @@ github.com release assets."
      (modify-services
        (append
         extra-services
-      (list
-       (service openssh-service-type
+     (list
+      ;; Data tree first: the shares below point into it, and activation runs
+      ;; before any daemon starts.
+      (nas-data-tree-service
+       (cons "admin" (map user-account-name extra-users)))
+
+      (service samba-service-type
+               (samba-configuration
+                (config-file %nas-smb-conf)))
+
+      ;; NFS only when the site names its clients: an empty export list would
+      ;; start daemons that serve nobody, on ports that then need firewalling.
+      (service openssh-service-type
                 (openssh-configuration
                  (permit-root-login 'prohibit-password)   ; keys only
                  (password-authentication? #t)))
@@ -188,7 +328,13 @@ github.com release assets."
                  ;; Hash is set at provisioning; TLS is expected to be
                  ;; terminated by a reverse proxy in front of Webmin.
                  (password-crypt "$6$CHANGEMEsalthex$REPLACE-with-openssl-passwd-6-output"))))
-        %base-services)
+       ;; NFS is opt-in: exports are site facts (who may mount what), so the
+       ;; template ships the wiring and the site supplies the list.
+       (if (null? nfs-exports)
+           '()
+           (list (service nfs-service-type
+                          (nfs-configuration (exports nfs-exports)))))
+       %base-services)
        (guix-service-type config =>
          (guix-configuration
           (inherit config)
