@@ -31,6 +31,7 @@
   #:use-module (gnu packages base)      ; coreutils: chown by name at activation
   #:use-module (templates services substitutes)
   #:use-module (templates services egress)
+  #:use-module (templates services storage)
   #:use-module (templates services sdwan)
   #:use-module (templates packages sdwan)
   #:use-module (templates packages tools)
@@ -288,6 +289,10 @@ github.com release assets."
       (service samba-service-type
                (samba-configuration
                 (config-file %nas-smb-conf)))
+
+      ;; Disk health: DEVICESCAN covers every disk the machine grows, and
+      ;; warnings land in syslog where the panel already shows them.
+      (service smartd-service-type)
 
       ;; NFS only when the site names its clients: an empty export list would
       ;; start daemons that serve nobody, on ports that then need firewalling.
