@@ -134,17 +134,36 @@ parent of the device that carries the live root.  It creates a 512 MiB ESP
 
 ### Filesystem for the root
 
-ext4 by default; btrfs on request, at build time:
+ext4 by default; btrfs or XFS on request, at build time:
 
 ```sh
 GUIX_TEMPLATES_ROOT_FS=btrfs guix system image -t iso9660 -L modules \
   media/installer-iso.scm
+GUIX_TEMPLATES_ROOT_FS=xfs   guix system image -t iso9660 -L modules \
+  media/installer-iso.scm
 ```
 
 The same setting reaches both sides — the script that formats the disk and the
-target config that mounts it — because they are built together; a medium can
-never create a layout its own target does not expect.  btrfs is created as one
-subvolume (`@`) with `compress=zstd,noatime`.
+target config that mounts it — because they are built and shipped together; a
+medium can never create a layout its own target does not expect.
+
+What each root gives you beyond the obvious:
+
+| root | layout | quotas |
+|:--|:--|:--|
+| ext4 | one partition, `usrquota,grpquota` at mount | VFS quotas; `-O quota` at mkfs creates the quota inodes, so no `quotacheck`/`quotaon` step exists |
+| btrfs | `@` for the system, `@data` for `/srv/data`, then one subvolume per share and per home | qgroup limits and per-share snapshots, no quota tools involved |
+| xfs | one partition, `usrquota,grpquota,prjquota` at mount | VFS and project quotas through `xfs_quota` |
+
+The panel's quota module drives all three; which mechanism it uses is decided by
+the filesystem it finds, not by the appliance.
+
+**btrfs is a filesystem here, not an array.**  Parity RAID (5/6) is still the
+weaker option in btrfs, so redundancy stays with mdadm: build the array, then
+put the filesystem on the device it presents.  The medium creates no btrfs RAID
+profile, and `btrfs-progs` ships in the appliance either way — the panel's quota
+module switches to btrfs qgroups when it finds the command, and scrub is how a
+btrfs volume is maintained.
 
 **btrfs is a filesystem here, not an array.**  Parity RAID (5/6) is still the
 weaker option in btrfs, so redundancy stays with mdadm: build the array, then

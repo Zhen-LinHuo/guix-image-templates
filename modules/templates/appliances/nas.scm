@@ -29,12 +29,18 @@
   #:use-module (guix gexp)
   #:use-module (gnu services base)
   #:use-module (gnu packages base)      ; coreutils: chown by name at activation
+  ;; Select, do not import wholesale: (nongnu packages linux) above also exports
+  ;; `linux', and a bare (gnu packages linux) makes the name ambiguous — the
+  ;; module then fails to compile and every export disappears, which surfaces as
+  ;; "nas-target-os: unbound variable" at the entry point.
+  #:use-module ((gnu packages linux) #:select (btrfs-progs))
   #:use-module (templates services substitutes)
   #:use-module (templates services egress)
   #:use-module (templates services storage)
   #:use-module (templates services sdwan)
   #:use-module (templates packages sdwan)
   #:use-module (templates packages tools)
+  #:use-module (templates packages storage)    ; quota: the VFS quota tools
   #:use-module (webmin-guix services webmin)
   #:export (nas-operating-system
             nas-target-os
@@ -55,7 +61,10 @@
   ;; btrfs filesystem is created on whatever device is handed to it.
   (append (map specification->package
                '("mdadm" "smartmontools" "curl" "psmisc" "net-tools"
-                 "zerotier" "btrfs-progs" "nfs-utils"))
+                 "zerotier" "btrfs-progs" "nfs-utils" "xfsprogs"))
+          ;; quota is ours, not the channel's: Guix carries no quota package, so
+          ;; the VFS half of the panel's quota module would have nothing to call.
+          (list quota)
           ;; nfs-utils is here even though the NFS *service* is opt-in: the
           ;; panel's `exports' module decides whether it is installed by looking
           ;; for `rpc.nfsd' on PATH, and Guix's nfs-service-type does not add
@@ -152,8 +161,17 @@
    (with-imported-modules '((guix build utils))
      #~(begin
          (use-modules (guix build utils))
+         (define btrfs #$(file-append btrfs-progs "/bin/btrfs"))
+         (define btrfs? #$(string=? %root-fs "btrfs"))
+         ;; On btrfs every share and every home is its own subvolume, so a qgroup
+         ;; limit and a snapshot can address one of them alone.  A directory that
+         ;; already exists is left as it is: converting it would mean moving its
+         ;; data, and doing that silently at boot is not ours to decide.
          (define (dir path mode owner group)
-           (mkdir-p path)
+           (mkdir-p (dirname path))
+           (if (and btrfs? (not (file-exists? path)))
+               (system* btrfs "subvolume" "create" path)
+               (mkdir-p path))
            (chmod path mode)
            ;; numeric ids: activation runs before name services are trusted
            (chown path owner group))
@@ -237,7 +255,11 @@ github.com release assets."
     ;; The initrd must be able to mount what the installer created.  btrfs is a
     ;; module in this kernel, so it has to be listed explicitly; raid1/raid456
     ;; are there for arrays assembled below the filesystem.
-    (initrd-modules (append (if (string=? root-type "btrfs") '("btrfs") '())
+    (initrd-modules (append (cond ((string=? root-type "btrfs") '("btrfs"))
+                                  ;; XFS is a module in Guix's kernel: without it
+                                  ;; the initrd cannot mount an XFS root.
+                                  ((string=? root-type "xfs") '("xfs"))
+                                  (else '()))
                             (list "raid456" "raid1")
                             (base-initrd-modules linux)))
 
@@ -250,6 +272,7 @@ github.com release assets."
                                   (device (root-device* root-device))
                                   (type root-type)
                                   (options root-options)))
+                          (nas-data-file-systems root-device root-type)
                           extra-file-systems
                           %nas-base-file-systems))
 
@@ -365,8 +388,33 @@ github.com release assets."
 (define %root-fs
   (let ((v (getenv "GUIX_TEMPLATES_ROOT_FS")))
     (cond ((not v) "ext4")
-          ((member v '("ext4" "btrfs")) v)
-          (else (error "GUIX_TEMPLATES_ROOT_FS must be ext4 or btrfs, got" v)))))
+          ((member v '("ext4" "btrfs" "xfs")) v)
+          (else (error "GUIX_TEMPLATES_ROOT_FS must be ext4, btrfs or xfs, got" v)))))
+
+;; Mount options the root filesystem needs for quota accounting, by type.
+;;
+;; ext4: the quota feature is switched on at mkfs time, so the mount options
+;; alone turn enforcement on — no `quotaon', no `quotacheck'.
+;; xfs:  project quotas need prjquota at mount; u/g quotas ride along so the
+;;       panel can speak either dialect.
+;; btrfs:qgroups are not mount options at all; the subvolume layout does the work.
+(define (nas-default-root-options fs)
+  (cond ((string=? fs "btrfs") "subvol=@,compress=zstd")
+        ((string=? fs "xfs") "prjquota,usrquota,grpquota")
+        (else "usrquota,grpquota")))
+
+;; On btrfs the data tree is its own subvolume (@data): qgroup limits attach to
+;; subvolumes rather than directories, and per-share snapshots need them too.  On
+;; ext4 and XFS there is nothing to mount — /srv/data is a directory on the root
+;; filesystem, and the VFS quota tools work per mount anyway.
+(define (nas-data-file-systems root-device root-type)
+  (if (string=? root-type "btrfs")
+      (list (file-system
+              (mount-point %nas-data-root)
+              (device (root-device* root-device))
+              (type "btrfs")
+              (options "subvol=@data,compress=zstd,noatime")))
+      '()))
 
 (define* (nas-target-os #:key (host-name "nas")
                         (extra-users '())
@@ -391,9 +439,7 @@ into the appliance module."
    ;; parse itself: "noatime" there fails with "btrfs: Unknown parameter" and
    ;; the boot stops in an initrd REPL.  VFS-level flags belong in the mount
    ;; flags, not in this string.
-   #:root-options (if (string=? %root-fs "btrfs")
-                      "subvol=@,compress=zstd"
-                      "")
+   #:root-options (nas-default-root-options %root-fs)
    #:bootloader grub-efi-bootloader
    #:boot-targets '("/boot/efi")
    #:extra-file-systems

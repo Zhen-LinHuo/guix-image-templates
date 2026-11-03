@@ -31,11 +31,20 @@
   #:use-module (gnu packages pkg-config)
   #:export (quota))
 
+;; Where this file lives.  `current-filename' is #f when the module is loaded
+;; with `load' rather than compiled — and then (dirname #f) raises an internal
+;; Guile type error that surfaces as "every export vanished" at the entry point,
+;; with no mention of this file.  Fall back to the load path, which is how the
+;; module was found in the first place.
+(define %module-directory
+  (or (and=> (current-filename) dirname)
+      (and=> (search-path %load-path "templates/packages/storage.scm") dirname)))
+
 (define-public quota
   (package
     (name "quota")
     (version "4.09")
-    (source (local-file (string-append (dirname (current-filename))
+    (source (local-file (string-append %module-directory
                                        "/../../../assets/quota/quota-"
                                        version ".tar.gz")
                         (string-append "quota-" version ".tar.gz")))

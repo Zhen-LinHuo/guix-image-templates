@@ -172,8 +172,17 @@ mkdir -p "$MOUNT"
 
 case "$ROOT_FS" in
   ext4)
-    mkfs.ext4 -q -F -L nas-root "$P2"
-    mount "$P2" "$MOUNT"
+    # -O quota creates the quota inodes at mkfs time.  Without them the panel's
+    # quota module would need `quotacheck' and a `quotaon' at every boot; with
+    # them the mount options alone switch accounting on.
+    mkfs.ext4 -q -F -O quota -L nas-root "$P2"
+    mount -o usrquota,grpquota "$P2" "$MOUNT"
+    ;;
+  xfs)
+    # XFS takes its quota options at mount time; prjquota is what the panel's
+    # project-quota support speaks.  Nothing to prepare in the filesystem.
+    mkfs.xfs -q -f -L nas-root "$P2" || die "mkfs.xfs failed on $P2"
+    mount -o prjquota,usrquota,grpquota "$P2" "$MOUNT" || die "could not mount $P2"
     ;;
   btrfs)
     # A plain btrfs filesystem on the device we were given: one subvolume, no
@@ -183,6 +192,16 @@ case "$ROOT_FS" in
     mkfs.btrfs -q -f -L nas-root "$P2" || die "mkfs.btrfs failed on $P2"
     mount "$P2" "$MOUNT" || die "could not mount $P2"
     btrfs subvolume create "$MOUNT/@" >/dev/null || die "could not create the @ subvolume"
+    # The data tree lives in its own subvolume.  qgroup limits attach to
+    # subvolumes, not directories, so without this a share could only be
+    # limited together with the whole system — and per-share snapshots would be
+    # impossible.  The share and account subvolumes *inside* @data are created
+    # by the target's activation, which is the only place that knows the share
+    # table and the account list; this script owns only the layout primitive.
+    # Created before set-default, while $MOUNT is still the filesystem top
+    # level: afterwards a plain mount lands inside @ and "@data" would end up
+    # at /@data in the system tree.
+    btrfs subvolume create "$MOUNT/@data" >/dev/null || die "could not create the @data subvolume"
     # GRUB reads the filesystem's *default* subvolume: with @ merely existing,
     # it looks at the top level, finds no /gnu/store, and the machine stops at
     # a bootloader with nothing to load.  Making @ the default is what puts the

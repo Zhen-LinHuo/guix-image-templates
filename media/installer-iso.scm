@@ -184,7 +184,12 @@
                  ;; medium's store, or `guix system init' starts bootstrapping
                  ;; glibc from source and dies on the first source tarball it
                  ;; cannot download.
-                 e2fsck/static btrfs-progs/static fatfsck/static)))
+                 e2fsck/static btrfs-progs/static fatfsck/static
+                 ;; mkfs.xfs for an XFS root: the installer formats the disk it
+                 ;; installs onto, and XFS is one of the three roots the image
+                 ;; offers.  Static, like the checkers, so the medium needs
+                 ;; nothing from the network.
+                 xfsprogs/static)))
   (services
    (append
            (modify-services
