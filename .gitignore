@@ -13,3 +13,6 @@
 # Local scratch
 .env
 *.tmp
+
+# Private agent layer: this repository has no remote at <= L1, so it can never be disclosed.
+AGENTS.local.md
