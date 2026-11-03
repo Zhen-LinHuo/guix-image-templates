@@ -35,10 +35,15 @@
 
 (define here (dirname (current-filename)))
 
-;; The system the medium installs, evaluated here as well as shipped as a file.
-;; Evaluating it is what lets the image carry its store closure: `guix system
-;; init' then finds every package already present and needs no substitute.
-(define target-os (nas-target-os))
+;; The one definition of what gets installed.  The medium ships this file to
+;; /etc/install/target.scm and the installer evaluates it there; baking loads
+;; the *same file*, so the closure on the disc and the derivation the installer
+;; computes cannot drift apart.  (They did, once: bake called (nas-target-os)
+;; with defaults while the shipped file passed exports, and the offline installer
+;; fell back to rebuilding the world from source.)  A site that edits
+;; target.scm is, by construction, editing what gets baked.
+(define target-file (string-append here "/../appliances/nas/target.scm"))
+(define target-os (load target-file))
 
 ;; Baking multiplies the image size by the size of the appliance.  It is the
 ;; difference between a medium that installs at a rack with no network and one
@@ -98,9 +103,7 @@
     (list "install/root-fs"
           (plain-file "root-fs" (string-append (or v "ext4") "\n")))))
 
-(define target-config
-  (local-file (string-append here "/../appliances/nas/target.scm")
-              "target.scm"))
+(define target-config (local-file target-file "target.scm"))
 
 ;; The channel modules the target config imports.  Baked in so the medium does
 ;; not need `guix pull` (and therefore does not need the network) to evaluate it.

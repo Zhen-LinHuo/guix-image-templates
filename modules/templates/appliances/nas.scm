@@ -54,7 +54,13 @@
   ;; btrfs filesystem is created on whatever device is handed to it.
   (append (map specification->package
                '("mdadm" "smartmontools" "curl" "psmisc" "net-tools"
-                 "zerotier" "btrfs-progs"))
+                 "zerotier" "btrfs-progs" "nfs-utils"))
+          ;; nfs-utils is here even though the NFS *service* is opt-in: the
+          ;; panel's `exports' module decides whether it is installed by looking
+          ;; for `rpc.nfsd' on PATH, and Guix's nfs-service-type does not add
+          ;; its package to the system profile.  Without the tools the module
+          ;; hides itself; with them it can read /etc/exports and apply changes
+          ;; once the service is enabled.
           ;; glibc-getent: `getent' is the only way to ask the running system
           ;; what a name resolves to, and Guix keeps glibc off PATH.  One
           ;; command, not the whole package.
@@ -357,12 +363,18 @@ github.com release assets."
           ((member v '("ext4" "btrfs")) v)
           (else (error "GUIX_TEMPLATES_ROOT_FS must be ext4 or btrfs, got" v)))))
 
-(define* (nas-target-os #:key (host-name "nas"))
+(define* (nas-target-os #:key (host-name "nas")
+                        (extra-users '())
+                        (nfs-exports '()))
   "Return the system that is installed onto a disk.
 
 Devices are named by filesystem label, not by kernel name: an installed machine
 must survive controller renaming (/dev/sda becomes /dev/sdb when a stick is
-plugged in), and the labels are the ones the installer creates."
+plugged in), and the labels are the ones the installer creates.
+
+EXTRA-USERS and NFS-EXPORTS are forwarded so a site can describe its accounts
+and its clients here, in the one file it is meant to edit, instead of reaching
+into the appliance module."
   (nas-operating-system
    #:host-name host-name
    #:root-device "/dev/disk/by-label/nas-root"
@@ -384,4 +396,6 @@ plugged in), and the labels are the ones the installer creates."
            (mount-point "/boot/efi")
            (device "/dev/disk/by-label/nas-esp")
            (type "vfat")))
-   #:kernel-arguments '("quiet" "console=ttyS0")))
+   #:kernel-arguments '("quiet" "console=ttyS0")
+   #:extra-users extra-users
+   #:nfs-exports nfs-exports))
