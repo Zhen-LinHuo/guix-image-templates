@@ -29,25 +29,21 @@
   #:use-module (gnu packages onc-rpc)      ; libtirpc, rpcsvc-proto (rpcgen)
   #:use-module (gnu packages gettext)
   #:use-module (gnu packages pkg-config)
+  #:use-module (templates packages assets) ; vendored-file: one resolver, not two
   #:export (quota))
-
-;; Where this file lives.  `current-filename' is #f when the module is loaded
-;; with `load' rather than compiled — and then (dirname #f) raises an internal
-;; Guile type error that surfaces as "every export vanished" at the entry point,
-;; with no mention of this file.  Fall back to the load path, which is how the
-;; module was found in the first place.
-(define %module-directory
-  (or (and=> (current-filename) dirname)
-      (and=> (search-path %load-path "templates/packages/storage.scm") dirname)))
 
 (define-public quota
   (package
     (name "quota")
     (version "4.09")
-    (source (local-file (string-append %module-directory
-                                       "/../../../assets/quota/quota-"
-                                       version ".tar.gz")
-                        (string-append "quota-" version ".tar.gz")))
+    ;; vendored-file resolves through %load-path, which is the only anchor that
+    ;; also holds on the installation medium: there the module tree is shipped
+    ;; alone (as /etc/install/modules) and nothing outside it exists.  A path
+    ;; built from this file's own location pointed outside that tree, so the
+    ;; offline installer could not canonicalize it and the install died before
+    ;; writing anything.
+    (source
+     (vendored-file (string-append "quota/quota-" version ".tar.gz")))
     (build-system gnu-build-system)
     (arguments
      (list

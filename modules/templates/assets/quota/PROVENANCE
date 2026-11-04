@@ -1,0 +1,9 @@
+quota 4.09 — source release, vendored.
+
+Upstream   https://sourceforge.net/projects/linuxquota/
+Asset      quota-4.09.tar.gz
+           sha256 9cdaca154bc92afc3117f0e5f5b3208dd5f84583af1cf061c39baa0a2bb142f9
+Why vendored  Guix carries no quota package at all, and the installation medium
+              must resolve this source offline while the installer evaluates the
+              target — a SourceForge URL is not something to depend on at a rack.
+License    GPL-2.0-or-later (upstream)

@@ -1,6 +1,0 @@
-
-quota/quota-4.09.tar.gz
-  source:  https://downloads.sourceforge.net/project/linuxquota/quota-tools/4.09/quota-4.09.tar.gz
-  sha256:  9cdaca154bc92afc3117f0e5f5b3208dd5f84583af1cf061c39baa0a2bb142f9
-  why:     Guix carries no quota package; Webmin's VFS quota paths need
-           repquota/setquota/edquota/quotaon/quotacheck on ext4 and XFS.
