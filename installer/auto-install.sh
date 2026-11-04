@@ -5,8 +5,10 @@
 # than inside a Shepherd gexp keeps the service definition free of host-side
 # procedures that would not exist on the target.
 #
-#   install.disk=/dev/sda     install to this disk
-#   install.erase=1           wipe a disk that already holds data
+#   install.disk=/dev/sda         install the system to this disk
+#   install.erase=1               wipe a system disk that already holds data
+#   install.data=/dev/sdb         also prepare this separate data volume
+#   install.erase-data=1          reformat that data volume (default: keep it)
 #
 # With no install.disk=, the medium stays interactive (the console is yours).
 #
@@ -31,10 +33,17 @@ if [ -z "$disk" ]; then
 fi
 
 erase=$(arg install.erase)
-set -- "$disk"
-[ "$erase" = "1" ] && set -- --erase "$disk"
+data=$(arg install.data)
+erase_data=$(arg install.erase-data)
 
-printf 'auto-install: installing to %s (erase=%s)\n' "$disk" "${erase:-0}" >&2
+args=()
+[ "$erase" = "1" ] && args+=(--erase)
+[ "$erase_data" = "1" ] && args+=(--erase-data)
+[ -n "$data" ] && args+=(--data "$data")
+args+=("$disk")
+
+printf 'auto-install: installing to %s (erase=%s), data volume %s (erase=%s)\n' \
+       "$disk" "${erase:-0}" "${data:-none}" "${erase_data:-0}" >&2
 
 # Mirror progress onto the console: the service's output goes to a log file, and
 # an unattended install that says nothing on the serial line is indistinguishable
@@ -48,7 +57,7 @@ printf 'auto-install: installing to %s (erase=%s)\n' "$disk" "${erase:-0}" >&2
 # this machine powers off: a failed install must leave the live system up.
 # An operator needs the shell and the logs, and a machine that switched itself
 # off after failing is indistinguishable from one that succeeded.
-bash /etc/install/install.sh "$@"
+bash /etc/install/install.sh "${args[@]}"
 status=$?
 
 if [ "$status" -ne 0 ]; then

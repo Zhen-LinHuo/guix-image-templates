@@ -103,6 +103,13 @@
     (list "install/root-fs"
           (plain-file "root-fs" (string-append (or v "ext4") "\n")))))
 
+;; The data volume's filesystem, baked for the same reason as the root's: the
+;; installer formats the disk and the target mounts it from one setting.
+(define data-fs-entry
+  (let ((v (getenv "GUIX_TEMPLATES_DATA_FS")))
+    (list "install/data-fs"
+          (plain-file "data-fs" (string-append (or v "btrfs") "\n")))))
+
 (define target-config (local-file target-file "target.scm"))
 
 ;; The channel modules the target config imports.  Baked in so the medium does
@@ -228,7 +235,7 @@
                                    `("install/install.sh" ,install-script)
                                    `("install/auto-install.sh" ,auto-install-script))
                               (if geodata-entry (list geodata-entry) '())
-                              (list root-fs-entry)
+                              (list root-fs-entry data-fs-entry)
                               (if baked-system-record (list baked-system-record) '())
                               extra-module-entries)
                              (if target-closure-seed

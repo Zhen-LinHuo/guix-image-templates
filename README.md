@@ -132,31 +132,71 @@ parent of the device that carries the live root.  It creates a 512 MiB ESP
 (`nas-esp`) and a root filesystem labelled `nas-root`, then runs
 `guix system init` from the config and modules baked into the medium.
 
-### Filesystem for the root
+### Two volumes: system and data
 
-ext4 by default; btrfs or XFS on request, at build time:
+The appliance keeps the system and the user data apart, because they have
+different lifetimes: the data volume may be an array's virtual disk, it may be
+moved, grown, converted to another filesystem, or re-attached after a system
+reinstall.
+
+| | system volume (`nas-root`) | data volume (`nas-data`) |
+|:--|:--|:--|
+| carries | `/`, `/boot/efi`, `/gnu/store`, `/etc`, empty `/home` | `/srv/data/{home,shares}` |
+| quotas | none | per user (see below) |
+| formatted | every install | **only when blank, or with `erase-data=1`** |
+| filesystem | `GUIX_TEMPLATES_ROOT_FS` (ext4 default, btrfs, xfs) | `GUIX_TEMPLATES_DATA_FS` (btrfs default, ext4, xfs) |
 
 ```sh
-GUIX_TEMPLATES_ROOT_FS=btrfs guix system image -t iso9660 -L modules \
-  media/installer-iso.scm
-GUIX_TEMPLATES_ROOT_FS=xfs   guix system image -t iso9660 -L modules \
-  media/installer-iso.scm
+GUIX_TEMPLATES_ROOT_FS=ext4 GUIX_TEMPLATES_DATA_FS=btrfs \
+  guix system image -t iso9660 -L modules media/installer-iso.scm
 ```
 
-The same setting reaches both sides — the script that formats the disk and the
-target config that mounts it — because they are built and shipped together; a
-medium can never create a layout its own target does not expect.
+The installer takes the system disk as its argument and the data volume from the
+kernel command line:
 
-What each root gives you beyond the obvious:
+```
+install.disk=/dev/sda  install.erase=1          # system disk, wiped
+install.data=/dev/sdb                            # data volume, kept as it is
+install.data=/dev/sdb  install.erase-data=1      # data volume, reformatted
+```
 
-| root | layout | quotas |
+The data volume is mounted by a service that resolves `LABEL=nas-data` when the
+machine boots, not by an entry in `/etc/fstab`: a declared file system would
+have to exist at install time (`guix system init` checks every labelled device
+before it writes anything), and that would make the single-disk install below
+impossible — while a disk added later, after the system was installed, would not
+be in the installed configuration at all.
+
+With no `install.data=`, the system is installed alone and says so: the mount
+service logs that there is no data volume, the data tree is not created on the
+system disk, and the NAS features stay degraded until a disk labelled `nas-data`
+is attached.  A `nas-data` disk that already carries a filesystem is **never**
+formatted implicitly — that is what makes reinstalling the system safe.
+
+A single-disk install is honest about what it lacks: the mount service logs
+that no data volume was found, `/srv/data` stays an empty directory on the system
+disk, and `admin`'s home — which lives on the data volume by design — does not
+exist yet, so an interactive login prints one `Could not chdir to home directory`
+warning.  The panel, SSH and the system services still work; the NAS features
+arrive with the data disk.
+
+Per-user quotas are what the panel manages, and the mechanism follows the data
+volume's filesystem:
+
+| data volume | per-user limit | tools |
 |:--|:--|:--|
-| ext4 | one partition, `usrquota,grpquota` at mount | VFS quotas; `-O quota` at mkfs creates the quota inodes, so no `quotacheck`/`quotaon` step exists |
-| btrfs | `@` for the system, `@data` for `/srv/data`, then one subvolume per share and per home | qgroup limits and per-share snapshots, no quota tools involved |
-| xfs | one partition, `usrquota,grpquota,prjquota` at mount | VFS and project quotas through `xfs_quota` |
+| btrfs | each home is a subvolume; a qgroup limit caps it | `btrfs` (qgroups; enable them once with `btrfs quota enable`) |
+| ext4 | `usrquota` at mount, `setquota -u` | `quota` package (built here, absent from Guix) |
+| xfs | `usrquota` at mount, `setquota -u` | `xfsprogs` |
 
-The panel's quota module drives all three; which mechanism it uses is decided by
-the filesystem it finds, not by the appliance.
+A limit means slightly different things per filesystem, and the panel shows the
+number the filesystem itself uses: btrfs qgroups count **referenced bytes after
+compression**, so a compressible 1.2 GiB of zeros occupies about 32 MiB of a
+1 GiB limit, while ext4 and XFS count blocks allocated on disk.  Quotas are set
+per user, and quota enforcement needs no cooperation from the applications.
+
+Quotas never touch the system volume: a quota module missing from the initrd
+would otherwise make the root mount fail before any userland exists.
 
 **btrfs is a filesystem here, not an array.**  Parity RAID (5/6) is still the
 weaker option in btrfs, so redundancy stays with mdadm: build the array, then

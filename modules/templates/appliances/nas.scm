@@ -18,6 +18,7 @@
 (define-module (templates appliances nas)
   #:use-module (gnu)
   #:use-module (gnu services)
+  #:use-module (gnu services shepherd)   ; shepherd-service for the data tree
   #:use-module (gnu services networking)
   #:use-module (gnu services ssh)
   #:use-module (gnu services samba)
@@ -155,26 +156,57 @@
 ;; USERS is the list of account names whose homes live under the data root —
 ;; `[homes]` serves whatever /etc/passwd says, so the accounts must point here
 ;; and the directories must exist before the first login.
+(define (data-home-account account)
+  "Return ACCOUNT with home creation turned off when its home lives on the data
+volume, so that the data-tree service is the only creator."
+  (let ((home (user-account-home-directory account)))
+    (if (and home (string-prefix? %nas-data-root home))
+        (user-account (inherit account) (create-home-directory? #f))
+        account)))
+
 (define (nas-data-tree-service users)
   (simple-service
-   'nas-data-tree activation-service-type
-   (with-imported-modules '((guix build utils))
-     #~(begin
-         (use-modules (guix build utils))
+   'nas-data-tree shepherd-root-service-type
+   (list
+    (shepherd-service
+     (documentation "Create the data tree on the mounted data volume.")
+     (provision '(nas-data-tree))
+     ;; Activation is the wrong place: it runs *before* file systems are
+     ;; mounted, where /srv/data is still a directory on the root filesystem.
+     ;; The tree was skipped by the guard and what the panel later showed were
+     ;; the homes Guix's user-homes service had created: 0700, wrong group, no
+     ;; subvolumes, and no shares at all.  This runs after both.
+     (requirement '(nas-data-mount user-homes))
+     (one-shot? #t)
+     (start #~(lambda ()
+                #$(with-imported-modules '((guix build utils))
+                    #~(begin
+                        (use-modules (guix build utils))
          (define btrfs #$(file-append btrfs-progs "/bin/btrfs"))
-         (define btrfs? #$(string=? %root-fs "btrfs"))
+         ;; The data volume decides the layout: btrfs gets subvolumes, the
+         ;; others get directories.  The root filesystem is irrelevant here.
+         (define btrfs? #$(string=? %data-fs "btrfs"))
          ;; On btrfs every share and every home is its own subvolume, so a qgroup
          ;; limit and a snapshot can address one of them alone.  A directory that
          ;; already exists is left as it is: converting it would mean moving its
          ;; data, and doing that silently at boot is not ours to decide.
+         ;; Is a data volume actually mounted?  If not, /srv/data is a plain
+         ;; directory on the root filesystem, and this activation must not
+         ;; fabricate a data tree there: that would contradict "the system disk
+         ;; carries the system only" and hide the degraded state from the panel.
+         (define data-mounted?
+           (and (file-exists? #$%nas-data-root)
+                (not (= (stat:dev (stat #$%nas-data-root))
+                        (stat:dev (stat "/"))))))
          (define (dir path mode owner group)
-           (mkdir-p (dirname path))
-           (if (and btrfs? (not (file-exists? path)))
-               (system* btrfs "subvolume" "create" path)
-               (mkdir-p path))
-           (chmod path mode)
-           ;; numeric ids: activation runs before name services are trusted
-           (chown path owner group))
+           (when data-mounted?
+             (mkdir-p (dirname path))
+             (if (and btrfs? (not (file-exists? path)))
+                 (system* btrfs "subvolume" "create" path)
+                 (mkdir-p path))
+             (chmod path mode)
+             ;; numeric ids: activation runs before name services are trusted
+             (chown path owner group)))
          ;; group-writable, so a family member can drop a file another member
          ;; can pick up without an admin in the loop
          (dir #$(string-append %nas-data-root "/home") #o2751 0 #$%nas-user-group-id)
@@ -195,14 +227,23 @@
          ;; group: [homes] serves exactly these paths.  chown by *name* rather
          ;; than by uid — activation runs while /etc/passwd is being built, and
          ;; the name lookup is what libc already understands.
-         (for-each (lambda (user)
-                     (let ((path (string-append #$%nas-data-root "/home/" user)))
-                       (mkdir-p path)
-                       (system* #$(file-append coreutils "/bin/chown")
-                                (string-append user ":family") path)
-                       (system* #$(file-append coreutils "/bin/chmod") "2750" path)))
-                   '#$users)
-         #t))))
+         (when data-mounted?
+           (for-each (lambda (user)
+                       (let ((path (string-append #$%nas-data-root "/home/" user)))
+                         ;; Same rule as the shares: on btrfs the home is a
+                         ;; subvolume, because only a subvolume can carry the
+                         ;; qgroup limit that is the user's capacity.  Guarded by
+                         ;; data-mounted? so a system-only install never grows
+                         ;; homes on the system disk.
+                         (if (and btrfs? (not (file-exists? path)))
+                             (system* btrfs "subvolume" "create" path)
+                             (mkdir-p path))
+                         (system* #$(file-append coreutils "/bin/chown")
+                                  (string-append user ":family") path)
+                         (system* #$(file-append coreutils "/bin/chmod") "2750" path)))
+                     '#$users))
+                        #t))))
+     (stop #~(const #t))))))
 
 (define (root-device* device)
   "ROOT-DEVICE as a device specification the initrd can wait for.
@@ -272,7 +313,6 @@ github.com release assets."
                                   (device (root-device* root-device))
                                   (type root-type)
                                   (options root-options)))
-                          (nas-data-file-systems root-device root-type)
                           extra-file-systems
                           %nas-base-file-systems))
 
@@ -281,11 +321,17 @@ github.com release assets."
                            (group "users")
                            (supplementary-groups '("wheel" "family"))
                            (home-directory (string-append %nas-data-root "/home/admin"))
+                           ;; The data-tree service owns homes on the data
+                           ;; volume.  Left to itself, Guix's user-homes service
+                           ;; makes a plain directory first — and a plain
+                           ;; directory can never turn into the btrfs subvolume
+                           ;; a per-user qgroup needs.
+                           (create-home-directory? #f)
                            ;; Hash only (crypt-6), replaced during provisioning.  A
                            ;; plaintext default would land in a world-readable store
                            ;; path; provisioning must change it before exposure.
                            (password "$6$CHANGEMEsalthex$REPLACE-with-openssl-passwd-6-output")))
-                   extra-users
+                   (map data-home-account extra-users)
                    %base-user-accounts))
 
     ;; Local accounts are the single account source: Samba derives its password
@@ -304,8 +350,9 @@ github.com release assets."
        (append
         extra-services
      (list
-      ;; Data tree first: the shares below point into it, and activation runs
-      ;; before any daemon starts.
+      ;; Mount first, then build the tree inside it: the shares below point
+      ;; into the data volume, and no daemon may start against a missing one.
+      (nas-data-mount-service)
       (nas-data-tree-service
        (cons "admin" (map user-account-name extra-users)))
 
@@ -391,30 +438,68 @@ github.com release assets."
           ((member v '("ext4" "btrfs" "xfs")) v)
           (else (error "GUIX_TEMPLATES_ROOT_FS must be ext4, btrfs or xfs, got" v)))))
 
-;; Mount options the root filesystem needs for quota accounting, by type.
-;;
-;; ext4: the quota feature is switched on at mkfs time, so the mount options
-;; alone turn enforcement on — no `quotaon', no `quotacheck'.
-;; xfs:  project quotas need prjquota at mount; u/g quotas ride along so the
-;;       panel can speak either dialect.
-;; btrfs:qgroups are not mount options at all; the subvolume layout does the work.
+;; The root filesystem carries the system and nothing else, so it needs no quota
+;; options at all.  This is not tidiness: quotas are kernel modules in a typical
+;; build, the initrd does not carry them, and mounting root with usrquota fails
+;; before any userland exists ("EXT4-fs: mount failed", straight to an initrd
+;; REPL).  Keeping quota options off the root removes that whole class of boot
+;; failure, and puts limits where the data actually is.
 (define (nas-default-root-options fs)
   (cond ((string=? fs "btrfs") "subvol=@,compress=zstd")
-        ((string=? fs "xfs") "prjquota,usrquota,grpquota")
-        (else "usrquota,grpquota")))
+        (else "")))
 
-;; On btrfs the data tree is its own subvolume (@data): qgroup limits attach to
-;; subvolumes rather than directories, and per-share snapshots need them too.  On
-;; ext4 and XFS there is nothing to mount — /srv/data is a directory on the root
-;; filesystem, and the VFS quota tools work per mount anyway.
-(define (nas-data-file-systems root-device root-type)
-  (if (string=? root-type "btrfs")
-      (list (file-system
-              (mount-point %nas-data-root)
-              (device (root-device* root-device))
-              (type "btrfs")
-              (options "subvol=@data,compress=zstd,noatime")))
-      '()))
+;; Filesystem of the data volume — a separate choice from the root's, because the
+;; data volume has its own life: it may be an array's virtual disk, it may be
+;; moved to another machine, grown, converted, or re-attached after a reinstall.
+(define %data-fs
+  (let ((v (getenv "GUIX_TEMPLATES_DATA_FS")))
+    (cond ((not v) "btrfs")
+          ((member v '("btrfs" "ext4" "xfs")) v)
+          (else (error "GUIX_TEMPLATES_DATA_FS must be btrfs, ext4 or xfs, got" v)))))
+
+;; Quotas are per user, so ext4 and XFS need only usrquota: the panel then has a
+;; per-account handle.  btrfs has no quota mount option — each account's home is
+;; its own subvolume, and a qgroup limit is what constrains it.
+(define (nas-data-options fs)
+  (cond ((string=? fs "btrfs")
+         ;; Only options btrfs itself parses.  `noatime' is a VFS flag and
+         ;; belongs in mount flags, not in the filesystem's data string: btrfs
+         ;; rejects the whole mount with "Unknown parameter 'noatime'".
+         "compress=zstd")
+        ((string=? fs "xfs") "usrquota")
+        (else "usrquota")))
+
+;; The data volume is mounted by a service, not declared in `file-systems'.
+;; A declaration cannot express the degraded state: `guix system init' insists
+;; that a labelled device already exist at install time, so installing the
+;; system alone — the supported single-disk case — would refuse to finish with
+;; "file system with label 'nas-data' not found".  This resolves LABEL=nas-data
+;; when the machine boots: mount it if it is there, say so if it is not, and
+;; never block the boot either way.
+(define (nas-data-mount-service)
+  (simple-service
+   'nas-data-mount shepherd-root-service-type
+   (list (shepherd-service
+        (documentation "Mount the NAS data volume when a nas-data device exists.")
+        (provision '(nas-data-mount))
+        (requirement '(file-systems))
+        (one-shot? #t)
+        ;; A gexp built at the meta level: `with-imported-modules' is called,
+        ;; not unquoted — there is no enclosing gexp here to write #$ inside.
+        (start (with-imported-modules '((guix build utils))
+                 #~(lambda ()
+                     (use-modules (guix build utils))
+                     (mkdir-p #$%nas-data-root)
+                     (let ((code (system* "mount" "-t" #$%data-fs
+                                          "-o" #$(nas-data-options %data-fs)
+                                          "LABEL=nas-data"
+                                          #$%nas-data-root)))
+                       (unless (zero? code)
+                         (format #t "nas: no data volume (LABEL=nas-data); the NAS features stay degraded~%"))
+                       #t))))
+        (stop #~(lambda ()
+                  (system* "umount" #$%nas-data-root)
+                  #t))))))
 
 (define* (nas-target-os #:key (host-name "nas")
                         (extra-users '())

@@ -34,15 +34,30 @@ ROOT_FS=${ROOT_FS:-ext4}
 # never mounts its own root.
 export GUIX_TEMPLATES_ROOT_FS="$ROOT_FS"
 
+# The data volume is a separate device with its own filesystem choice, and the
+# target config decides the mount options from it — so the same rule applies:
+# what the installer formats and what the target expects must be one value.
+DATA_FS=$(cat /etc/install/data-fs 2>/dev/null | tr -d '[:space:]')
+DATA_FS=${DATA_FS:-btrfs}
+case "$DATA_FS" in
+  btrfs|ext4|xfs) ;;
+  *) die "unsupported data filesystem '$DATA_FS' (btrfs, ext4 or xfs)" ;;
+esac
+export GUIX_TEMPLATES_DATA_FS="$DATA_FS"
+
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 say() { printf 'install: %s\n' "$*" >&2; }
 
 [ $# -ge 1 ] || die "usage: install.sh [--erase] [--allow-removable] <disk>"
 
 ERASE=0
+ERASE_DATA=0
+DATA_DISK=
 while [ $# -gt 0 ]; do
   case "$1" in
     --erase) ERASE=1; shift ;;
+    --erase-data) ERASE_DATA=1; shift ;;
+    --data) DATA_DISK=${2:?--data needs a device}; shift 2 ;;
     --) shift; break ;;
     -*) die "unknown option: $1" ;;
     *) break ;;
@@ -172,17 +187,21 @@ mkdir -p "$MOUNT"
 
 case "$ROOT_FS" in
   ext4)
-    # -O quota creates the quota inodes at mkfs time.  Without them the panel's
-    # quota module would need `quotacheck' and a `quotaon' at every boot; with
-    # them the mount options alone switch accounting on.
-    mkfs.ext4 -q -F -O quota -L nas-root "$P2"
-    mount -o usrquota,grpquota "$P2" "$MOUNT"
+    # No `-O quota' and no quota mount options: the root carries the system and
+    # nothing else, quotas belong to the data volume.  The feature is not
+    # cosmetic — a kernel without quota support cannot mount an ext4 filesystem
+    # that declares it, and the machine stops in the initrd with a bare
+    # "EXT4-fs (vda2): mount failed" that says nothing about quotas.
+    mkfs.ext4 -q -F -L nas-root "$P2"
+    mount "$P2" "$MOUNT"
     ;;
   xfs)
     # XFS takes its quota options at mount time; prjquota is what the panel's
     # project-quota support speaks.  Nothing to prepare in the filesystem.
+    # No quota options on the root, for the same reason as ext4: the root is the
+    # system, and a quota option the initrd cannot honour keeps it from booting.
     mkfs.xfs -q -f -L nas-root "$P2" || die "mkfs.xfs failed on $P2"
-    mount -o prjquota,usrquota,grpquota "$P2" "$MOUNT" || die "could not mount $P2"
+    mount "$P2" "$MOUNT" || die "could not mount $P2"
     ;;
   btrfs)
     # A plain btrfs filesystem on the device we were given: one subvolume, no
@@ -222,6 +241,53 @@ esac
 
 mkdir -p "$MOUNT/boot/efi"
 mount "$P1" "$MOUNT/boot/efi"
+
+# --- the data volume --------------------------------------------------------
+# A device of its own, never the system disk, and not formatted by default: its
+# contents outlive the system install.  Only a blank device is prepared, and a
+# populated one only when the operator asks for it in so many words.
+if [ -n "$DATA_DISK" ]; then
+  [ -b "$DATA_DISK" ] || die "$DATA_DISK is not a block device"
+  sysdisk=$(readlink -f "$DISK")
+  case "$(readlink -f "$DATA_DISK")" in
+    "$sysdisk"|"$sysdisk"?) die "$DATA_DISK belongs to the system disk $DISK" ;;
+  esac
+  have_fs=$(blkid -o value -s TYPE "$DATA_DISK" 2>/dev/null || true)
+  if [ -n "$have_fs" ] && [ "$ERASE_DATA" != 1 ]; then
+    # The whole point of a separate data volume: reinstall the system, keep the
+    # data.  Say plainly what was found and what it means if it differs.
+    say "data volume $DATA_DISK already carries $have_fs — left untouched"
+    [ "$have_fs" = "$DATA_FS" ] || \
+      say "  note: this target expects $DATA_FS; pass install.erase-data=1 to reformat"
+  else
+    say "formatting data volume: $DATA_DISK -> $DATA_FS (label nas-data)"
+    case "$DATA_FS" in
+      btrfs)
+        mkfs.btrfs -q -f -L nas-data "$DATA_DISK" || die "mkfs.btrfs failed on $DATA_DISK"
+        # Quota must be on before the first subvolume exists: a qgroup created
+        # by a later `quota enable' records limits but does not enforce them
+        # inside that subvolume, which is a limit that only looks like one.
+        # Enabling here costs one mount on a fresh, empty filesystem.
+        probe=/run/nas-data-probe
+        mkdir -p "$probe"
+        if mount "$DATA_DISK" "$probe"; then
+          btrfs quota enable "$probe" >/dev/null 2>&1 \
+            && say "  quota enabled on the fresh data volume" \
+            || say "  warning: could not enable quota on the data volume"
+          umount "$probe"
+        else
+          say "  warning: could not mount the data volume to enable quota"
+        fi
+        rmdir "$probe" 2>/dev/null || true
+        ;;
+      ext4)  mkfs.ext4 -q -F -O quota -L nas-data "$DATA_DISK" || die "mkfs.ext4 failed on $DATA_DISK" ;;
+      xfs)   mkfs.xfs -q -f -L nas-data "$DATA_DISK" || die "mkfs.xfs failed on $DATA_DISK" ;;
+    esac
+  fi
+else
+  say "no data volume named (install.data=...): the system goes on alone"
+  say "  NAS features stay degraded until a disk labelled nas-data is attached"
+fi
 
 say "installing the system (this copies the store and installs the bootloader)"
 # -L makes (templates …) importable from the medium's copy of the channel; the
