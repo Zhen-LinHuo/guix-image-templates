@@ -72,7 +72,16 @@
   (geosite           mihomo-geosite           (default pkg:mihomo-geodata))
   (geoip             mihomo-geoip             (default pkg:mihomo-geoip))
   (config-directory  mihomo-config-directory  (default "/var/lib/mihomo"))
-  (log-file          mihomo-log-file          (default "/var/log/mihomo.log")))
+  (log-file          mihomo-log-file          (default "/var/log/mihomo.log"))
+  ;; A web dashboard bundle served by the core itself at /ui.  #f by default:
+  ;; an appliance with no operator-facing panel is the common case, and a
+  ;; dashboard that is always on is a listener that is always on.
+  ;;
+  ;; Give a package whose store output holds the bundle (for example
+  ;; `metacubexd' from a fleet package layer); it is seeded into the config
+  ;; directory like the geo data, for the same reason — mihomo needs a writable
+  ;; path it can serve from, and a store symlink is read-only.
+  (ui                mihomo-ui                (default #f)))
 
 (define (mihomo-shepherd-service config)
   (let ((mihomo  (mihomo-mihomo config))
@@ -120,6 +129,23 @@
                                  #$(file-append geosite "/share/mihomo/GeoSite.dat"))
                            (cons #$(string-append dir "/GeoIP.dat")
                                  #$(file-append geoip "/share/mihomo/GeoIP.dat"))))
+           ;; The web dashboard, when one was configured.  Seeded into
+           ;; `<dir>/ui' for the same writability reason as the geo data, and
+           ;; only when absent: mihomo can also refresh this tree itself from
+           ;; `external-ui-url', and an unconditional copy would silently undo
+           ;; that on every boot.
+           ;;
+           ;; The config.yaml side (`external-ui: ui', relative to -d) is the
+           ;; operator's line to write, because whether a dashboard exists at
+           ;; all is part of the same provisioned profile that carries the node
+           ;; credentials.
+           #$@(if (mihomo-ui config)
+                  #~((let ((ui-dest #$(string-append dir "/ui")))
+                       (unless (file-exists? ui-dest)
+                         (copy-recursively #$(file-append (mihomo-ui config)
+                                                          "/share/metacubexd")
+                                           ui-dest))))
+                  #~())
            ;; The subscription-backed config is provisioned after install: it
            ;; carries node credentials and must never be baked into an image.
            ;; Without it there is nothing to route, so report and stay idle
