@@ -83,7 +83,26 @@ cd guix-image-templates
 
 # GeoSite/GeoIP are build inputs and are not committed
 scripts/fetch-geodata.sh
+```
 
+> **geodata is resolved against your CWD, and its absence breaks
+> `proxy.scm` halfway through — silently.** `%geodata-directory` is
+> `(or (getenv "GUIX_TEMPLATES_GEODATA") "geodata")`, a *relative* path, so
+> `guix build -L /path/to/modules mihomo` from anywhere other than the repo
+> root fails to find it. What makes this nasty is where it fails:
+> `mihomo-geodata` calls `geodata-path` at module-load time and it sits in
+> the middle of `proxy.scm`, so every definition **after** it — `mihomo-geoip`,
+> `metacubexd`, `metacubexd-launcher` — vanishes from the module. Measured:
+> `mihomo` and `dnsproxy` (defined earlier) still resolve, everything later
+> reports `unknown package`, and the only warning names a *different* module
+> (`templates appliances nas`, the first importer to trip over it).
+>
+> Two fixes, pick per invocation: `cd` to the repo root (what
+> `scripts/fetch-geodata.sh` assumes), or point `GUIX_TEMPLATES_GEODATA` at
+> the directory holding `geosite.dat` — which is also how a build host keeps
+> its copy somewhere other than the checkout.
+
+```sh
 # the deliverable: an installation ISO
 guix system image -t iso9660 -L modules media/installer-iso.scm
 
