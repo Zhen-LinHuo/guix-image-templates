@@ -1,16 +1,24 @@
-;;; Package layer: proxy — proxy cores and the data-plane relays we build.
+;;; Package layer: proxy — proxy cores, the data-plane relays we build, and the
+;;; operator's window into the core.
 ;;;
 ;;; Layer policy (README/AGENTS): a package enters here only when the upstream
-;;; channels (guix + nonguix) cannot supply an acceptable form of it.  Both
-;;; packages below are absent from both channels, and both are Go programs built
-;;; with CGO disabled — so the upstream STATIC release is packaged (Route A)
-;;; rather than a source build whose Go toolchain would drag a whole bootstrap
-;;; graph into the closure.  Reproducibility comes from the archive sha256.
+;;; channels (guix + nonguix) cannot supply an acceptable form of it.  None of
+;;; the packages below exist in either channel.
 ;;;
 ;;; mihomo    — rule-based proxy/tunnel core with zone-based routing.
 ;;; dnsproxy  — DoH/DoH3 forwarder.  Needed because resolved and unbound only
 ;;;             speak DoT, so this deployment uses encrypted DNS over DoH with
 ;;;             HTTP/3 where the resolver offers it.
+;;; geodata   — GeoSite/GeoIP databases (build-host local-file, see below).
+;;; metacubexd(+launcher) — the static web console the core itself serves at
+;;;             /ui.  It lives HERE, next to mihomo, because it is mihomo's
+;;;             own UI: the service hook that consumes it (`mihomo-ui' in
+;;;             templates/services/egress.scm) is in this repo, so keeping the
+;;;             bundle beside its consumer is what makes that hook usable
+;;;             without a second channel.  It carries no site fact — a static
+;;;             bundle from a public release URL — so it is safe in the public
+;;;             tier.  (It previously sat in astra-guix/my-pkgs; moved here
+;;;             2026-11-30 to end the same-domain-two-repos split.)
 ;;;
 ;;; What does NOT belong here: the OS network stack (services, DNS topology,
 ;;; interface wiring).  That is host-layer material and lives in common/ +
@@ -214,4 +222,106 @@ is enabled, and what the DNS fallback filter consults to tell an in-zone answer
 from an out-of-zone one.")
     (license license:cc-by-sa4.0)
     (home-page "https://github.com/Loyalsoldier/v2ray-rules-dat")))
+
+;;; metacubexd — static web console for a mihomo/Clash core.  Guix ships
+;;; nothing comparable (the `*-dashboard' packages are Emacs/R/xfdashboard,
+;;; unrelated).  The core serves it itself when `external-ui' points at a
+;;; directory, so this package ships files only: no daemon, no port, no unit —
+;;; which is why it is a package here and not part of a service definition.
+;;;
+;;; Why the tarball and not the other release assets: upstream also publishes
+;;; .deb/.rpm/.pacman/.dmg/.AppImage/.exe at 90-250 MB.  Those are Tauri
+;;; desktop shells wrapping the same static bundle in a WebView — useless here,
+;;; and pulling a whole browser engine into the closure would be absurd for a
+;;; control panel the core already serves over loopback.
+(define-public metacubexd
+  (package
+    (name "metacubexd")
+    (version "1.278.0")
+    (source
+     (origin
+       (method url-fetch)
+       (uri (string-append
+             "https://github.com/MetaCubeX/metacubexd/releases/download/v"
+             version "/compressed-dist.tgz"))
+       (sha256
+        (base32 "1a4w3mfyw137fr52c87rvlhrn53dxz79frnma1m85p1kq195kky3"))
+       (file-name (string-append name "-" version ".tgz"))))
+    (build-system trivial-build-system)
+    (arguments
+     (list
+      #:modules '((guix build utils))
+      #:builder
+      #~(begin
+          (use-modules (guix build utils))
+          (let* ((out (assoc-ref %outputs "out"))
+                 (src (assoc-ref %build-inputs "source"))
+                 ;; Absolute path: tar's child exec of the decompressor does not
+                 ;; inherit a PATH that has gzip on it, and exits 2.
+                 (tar (string-append (assoc-ref %build-inputs "tar") "/bin/tar"))
+                 (dest (string-append out "/share/metacubexd")))
+            ;; The archive is flat and ./-prefixed (`./index.html', `./_nuxt/'),
+            ;; with no single top-level directory to strip, so it is unpacked
+            ;; straight into the destination instead of through `strip-store'.
+            (mkdir-p dest)
+            (invoke tar "xf" src "-C" dest "--use-compress-program"
+                    (string-append (assoc-ref %build-inputs "gzip") "/bin/gzip"))))))
+    (inputs (list tar gzip))
+    (synopsis "Web dashboard for a mihomo/Clash core")
+    (description
+     "MetaCubeXD is a static control panel for a mihomo (Clash.Meta) core: proxy
+group selection, live connections, rules, logs and traffic graphs.
+
+It is a bundle of files, not a program.  The mihomo core serves the directory
+itself when its @code{external-ui} key points at one, so the panel is reachable
+only through the core's own listener — loopback by default — and no second
+daemon, port or service unit is involved.")
+    (home-page "https://github.com/MetaCubeX/metacubexd")
+    (license license:expat)))
+
+;; The desktop entry, kept next to the bundle it opens: a profile that installs
+;; `metacubexd' usually wants a way to reach it that does not involve typing a
+;; loopback URL, and a .desktop file is the smallest thing that provides one.
+;;
+;; No `Exec=' wrapper script: `xdg-open' is in every desktop closure and the
+;; entry is a single URL, so the shell round-trip a wrapper would add buys
+;; nothing.  The port matches mihomo's default `external-controller' (9090); a
+;; host that moves it overrides this entry rather than editing the package.
+(define-public metacubexd-launcher
+  (package
+    (name "metacubexd-launcher")
+    (version (package-version metacubexd))
+    (source #f)
+    (build-system trivial-build-system)
+    (arguments
+     (list
+      #:modules '((guix build utils))
+      #:builder
+      #~(begin
+          (use-modules (guix build utils))
+          (let* ((out  (assoc-ref %outputs "out"))
+                 (apps (string-append out "/share/applications")))
+            (mkdir-p apps)
+            (call-with-output-file
+                (string-append apps "/metacubexd.desktop")
+              (lambda (port)
+                (display "[Desktop Entry]
+Type=Application
+Name=Proxy Control
+Comment=Open the mihomo web dashboard
+Exec=xdg-open http://127.0.0.1:9090/ui/
+Icon=network-vpn
+Terminal=false
+Categories=Network;
+Keywords=proxy;clash;mihomo;dashboard;
+" port)))))))
+    (synopsis "Desktop entry that opens the mihomo dashboard")
+    (description
+     "A desktop entry pointing the browser at the mihomo core's @code{/ui}
+dashboard.  It launches nothing itself: the core already serves the panel when
+configured with @code{external-ui}, so this only saves the operator from typing
+a loopback URL.")
+    (home-page (package-home-page metacubexd))
+    ;; The entry is data, not a derivative of the dashboard's code.
+    (license license:cc0)))
 

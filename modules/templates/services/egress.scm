@@ -77,10 +77,11 @@
   ;; an appliance with no operator-facing panel is the common case, and a
   ;; dashboard that is always on is a listener that is always on.
   ;;
-  ;; Give a package whose store output holds the bundle (for example
-  ;; `metacubexd' from a fleet package layer); it is seeded into the config
-  ;; directory like the geo data, for the same reason — mihomo needs a writable
-  ;; path it can serve from, and a store symlink is read-only.
+  ;; Give a package whose store output holds the bundle — `metacubexd' in
+  ;; `templates/packages/proxy.scm' (same repo, so no second channel needed);
+  ;; it is seeded into the config directory like the geo data, for the same
+  ;; reason — mihomo needs a writable path it can serve from, and a store
+  ;; symlink is read-only.
   (ui                mihomo-ui                (default #f)))
 
 (define (mihomo-shepherd-service config)
