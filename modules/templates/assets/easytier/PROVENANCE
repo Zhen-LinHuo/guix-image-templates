@@ -1,25 +1,21 @@
-EasyTier 2.7.0-astra.8 — provenance
-==================================
+EasyTier 2.7.1-alrcatraz.1 — provenance
+=======================================
 
 These binaries come from our EasyTier fork, not from an upstream release:
 
-    fork      https://github.com/alrcatraz/EasyTier
-    release   https://github.com/alrcatraz/EasyTier/releases/tag/v2.7.0-astra.8-public
-    built     from tag v2.7.0-astra.8 (upstream 2.7.0 plus the patches below)
-    source    tag v2.7.0-astra.8-public — same tree, minus the internal CI
-              configuration, which is not part of the program
-    built     nix, musl static, x86_64
+    fork      https://git01.wrt.astra-lab.org:10443/alrcatraz/easytier
+    tag       v2.7.1-alrcatraz.1  (03c7f556a, branch pr1-framework)
+    built     from pr1-framework = upstream v2.7.1 plus 13 commits, of which
+              3 are ours:
+                * c1c6dcf87  answer the fake IP on loopback for local clients
+                * 8a594532e  register with the system resolver (openresolv.rs)
+                * 03c7f556a  configure NetworkManager through its D-Bus API
+    built     BC01, podman rust-ci:1.95-musl, cargo/rustc 1.95.0,
+              x86_64-unknown-linux-musl, zig cc 0.14.0 as the C toolchain,
+              vendored offline crates, static-pie, stripped
+    upstream  https://github.com/EasyTier/EasyTier — report bugs there
 
-Patches carried in this build:
+NetworkManager D-Bus is the only automatic resolver-registration path that
+works on Guix System (no systemd-resolved), which is why this branch exists.
 
-  * MagicDNS: UDP listener workaround for a self-send deadlock
-  * MagicDNS: resolve without systemd-resolved, via netlink and D-Bus
-    rather than shelling out to ip/resolvectl
-  * TLD DNS zone and its web console page
-
-Upstream is https://github.com/EasyTier/EasyTier — report upstream bugs there,
-not to the fork.
-
-Licence: LGPL-3.0 (see LICENSE alongside this file).  The binaries are
-unmodified except for the patches above; their source is published at the tag
-named here.
+Licence: LGPL-3.0 (see LICENSE alongside this file).

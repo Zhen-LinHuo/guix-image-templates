@@ -72,8 +72,9 @@ and its state live in the host layer.")
   ;; build time.
   (package
     (name "easytier")
-    (version "2.7.0-astra.8")
-    (source (vendored-file "easytier/easytier-2.7.0-astra.8-linux-x86_64.tar.gz"))
+    (version "2.7.1-alrcatraz.1")
+    (source (vendored-file
+             "easytier/easytier-2.7.1-alrcatraz.1-linux-x86_64.tar.gz"))
     (build-system trivial-build-system)
     (arguments
      (list
@@ -98,7 +99,8 @@ and its state live in the host layer.")
                  (when (file-exists? f)
                    (install-file f (string-append out "/bin"))
                    (chmod (string-append out "/bin/" b) #o555))))
-             '("easytier-core" "easytier-cli"))
+             '("easytier-core" "easytier-cli"
+               "easytier-web" "easytier-web-embed"))
             (install-file (string-append work "/PROVENANCE")
                           (string-append out "/share/doc/easytier"))
             (install-file (string-append work "/LICENSE")
@@ -109,7 +111,10 @@ and its state live in the host layer.")
     (synopsis "Decentralised mesh VPN client (static build from our fork)")
     (description
      "EasyTier builds a peer-to-peer mesh over TCP/UDP/QUIC/WebSocket with
-WireGuard-based encryption.  This package ships easytier-core and easytier-cli
-built from the fork tag that carries the MagicDNS and domain-handling fixes the
-appliance relies on; the tarball is vendored so the build needs no network.")
+WireGuard-based encryption.  This package ships the full four-piece set
+(easytier-core, easytier-cli, easytier-web, easytier-web-embed) built from the
+fork tag that carries the MagicDNS and domain-handling fixes the appliance
+relies on; the tarball is vendored so the build needs no network.  The web
+variants are installed for on-demand use — only easytier-core is started by
+default.")
     (license license:lgpl3)))
