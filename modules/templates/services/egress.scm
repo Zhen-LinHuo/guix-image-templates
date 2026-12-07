@@ -41,11 +41,17 @@
   #:use-module (gnu packages dns)
   #:use-module (gnu packages linux)          ; iproute
   #:use-module (guix gexp)
-  #:use-module ((templates packages proxy)
+  #:use-module ((capsa packages mihomo)
                 ;; Prefix: a record field named `geoip' would otherwise generate an
                 ;; accessor `mihomo-geoip' that collides with the package of the
-                ;; same name imported here.
+                ;; same name imported here.  The package now lives in the capsa
+                ;; channel (one package per file), so each of them is imported
+                ;; under the same prefix rather than as one proxy module.
                 #:prefix pkg:)
+  #:use-module ((capsa packages dnsproxy) #:prefix pkg:)
+  #:use-module ((capsa packages mihomo-geodata) #:prefix pkg:)
+  #:use-module ((capsa packages mihomo-geoip) #:prefix pkg:)
+  #:use-module ((capsa packages metacubexd) #:prefix pkg:)
   #:use-module (srfi srfi-13)
   #:use-module (guix records)
   #:use-module (srfi srfi-1)

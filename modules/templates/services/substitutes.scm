@@ -16,7 +16,8 @@
 
 (define-module (templates services substitutes)
   #:use-module (guix gexp)
-  #:use-module (templates packages assets)
+  ;; Vendored assets and the mirror helper now live in the capsa channel.
+  #:use-module (capsa packages assets)
   #:use-module (gnu services)
   #:use-module (gnu services base)
   #:export (%appliance-substitute-urls
@@ -33,7 +34,7 @@
     "https://bordeaux.guix.gnu.org"))
 
 ;; The key lives inside modules/, because that is the tree a medium copies into
-;; the store; (templates packages assets) is how the path is resolved.
+;; the store; (capsa packages assets) is how the path is resolved.
 (define nonguix-signing-key
   (vendored-file "nonguix-signing-key.pub"))
 

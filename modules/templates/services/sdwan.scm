@@ -24,7 +24,9 @@
   #:use-module (guix records)
   #:use-module (guix packages)
   #:use-module (gnu packages base)                ; coreutils (idle placeholder)
-  #:use-module (templates packages sdwan)
+  ;; The overlay clients moved into the capsa channel, one package per file.
+  #:use-module (capsa packages netbird)
+  #:use-module (capsa packages easytier)
   #:export (zerotier-service-type
             zerotier-configuration
             netbird-service-type

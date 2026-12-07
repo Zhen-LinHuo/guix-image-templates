@@ -39,9 +39,11 @@
   #:use-module (templates services egress)
   #:use-module (templates services storage)
   #:use-module (templates services sdwan)
-  #:use-module (templates packages sdwan)
-  #:use-module (templates packages tools)
-  #:use-module (templates packages storage)    ; quota: the VFS quota tools
+  ;; The packages moved into the capsa channel, one package per file.
+  #:use-module (capsa packages netbird)
+  #:use-module (capsa packages easytier)
+  #:use-module (capsa packages glibc-getent)
+  #:use-module (capsa packages quota)          ; the VFS quota tools
   #:use-module (webmin-guix services webmin)
   #:export (nas-operating-system
             nas-target-os
