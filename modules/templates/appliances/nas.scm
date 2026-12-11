@@ -35,10 +35,10 @@
   ;; module then fails to compile and every export disappears, which surfaces as
   ;; "nas-target-os: unbound variable" at the entry point.
   #:use-module ((gnu packages linux) #:select (btrfs-progs))
-  #:use-module (templates services substitutes)
-  #:use-module (templates services egress)
-  #:use-module (templates services storage)
-  #:use-module (templates services sdwan)
+  #:use-module (capsa services substitutes)
+  #:use-module (capsa services egress)
+  #:use-module (capsa services storage)
+  #:use-module (capsa services sdwan)
   ;; The packages moved into the capsa channel, one package per file.
   #:use-module (capsa packages netbird)
   #:use-module (capsa packages easytier)
